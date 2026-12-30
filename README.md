@@ -58,3 +58,8 @@ A simple Flask web app to upload a contact file (CSV, Excel, TXT, or JSON), extr
 
 - Keep `.env` out of Git (already listed in `.gitignore`).
 - Each recipient receives an individual email, so addresses are not exposed to other recipients.
+
+## 👨‍💻 Author
+
+**Hiro Desai**  
+M.Sc.IT | Python | Machine Learning | Computer Vision
