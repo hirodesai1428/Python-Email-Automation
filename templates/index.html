@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Email Automation</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <main class="container">
+    <header class="page-header">
+      <h1>Email Automation</h1>
+      <p>Upload a contact file, write a plain text or HTML email, add attachments, and send.</p>
+    </header>
+
+    {% if not is_configured %}
+      <div class="alert alert-warn" role="alert">
+        Sender credentials are not set yet. Copy <code>.env.example</code> to <code>.env</code>, add <code>SENDER_EMAIL</code> and <code>SENDER_PASSWORD</code>, and restart the app.
+      </div>
+    {% endif %}
+
+    {% if error %}
+      <div class="alert alert-error" role="alert">
+        <strong>Error:</strong> {{ error }}
+      </div>
+    {% endif %}
+
+    {% if result %}
+      <section class="card result-card">
+        <h2>Delivery Summary</h2>
+        <p class="muted">Source file: <strong>{{ result.source_file }}</strong> &middot; Attachments: <strong>{{ result.attachments_count }}</strong></p>
+        <div class="stats">
+          <div class="stat stat-sent">
+            <span class="stat-num">{{ result.sent | length }}</span>
+            <span class="stat-label">Sent</span>
+          </div>
+          <div class="stat stat-failed">
+            <span class="stat-num">{{ result.failed | length }}</span>
+            <span class="stat-label">Failed</span>
+          </div>
+          <div class="stat stat-skipped">
+            <span class="stat-num">{{ result.invalid | length }}</span>
+            <span class="stat-label">Skipped Invalid</span>
+          </div>
+        </div>
+
+        {% if result.sent %}
+          <details class="result-details" open>
+            <summary>Sent emails ({{ result.sent | length }})</summary>
+            <ul class="pill-list">
+              {% for email in result.sent %}
+                <li class="pill pill-success">{{ email }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+
+        {% if result.failed %}
+          <details class="result-details" open>
+            <summary>Failed emails ({{ result.failed | length }})</summary>
+            <ul class="error-list">
+              {% for item in result.failed %}
+                <li><strong>{{ item.email }}:</strong> {{ item.error }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+
+        {% if result.invalid %}
+          <details class="result-details">
+            <summary>Skipped invalid entries ({{ result.invalid | length }})</summary>
+            <ul class="pill-list">
+              {% for entry in result.invalid %}
+                <li class="pill pill-muted">{{ entry }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    <form id="email-form" action="{{ url_for('send_emails') }}" method="POST" enctype="multipart/form-data" class="card">
+      <section class="form-section">
+        <h2>Recipients File</h2>
+        <div class="file-row">
+          <div class="field flex-1">
+            <label for="contacts_file">Upload file ({{ allowed_exts }})</label>
+            <input
+              type="file"
+              id="contacts_file"
+              name="contacts_file"
+              accept=".csv,.xlsx,.xls,.txt,.json"
+              required
+            />
+          </div>
+          <button type="button" id="preview-btn" class="btn btn-secondary">Preview Emails</button>
+        </div>
+        <p class="help-text">Automatically detects columns like <code>Email</code>, <code>Email Id</code>, or scans the file for valid addresses.</p>
+        <div id="preview-box" class="preview-box" hidden></div>
+      </section>
+
+      <section class="form-section">
+        <h2>Message</h2>
+        <div class="field">
+          <label for="subject">Subject</label>
+          <input
+            type="text"
+            id="subject"
+            name="subject"
+            placeholder="Enter email subject"
+            value="{{ form_data.get('subject', '') }}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <div class="label-row">
+            <label for="body">Body</label>
+            <div class="toggle-group" role="radiogroup" aria-label="Email format">
+              {% set selected_type = form_data.get('body_type', 'plain') %}
+              <label class="toggle-option">
+                <input type="radio" name="body_type" value="plain" {% if selected_type == 'plain' %}checked{% endif %} />
+                <span>Plain Text</span>
+              </label>
+              <label class="toggle-option">
+                <input type="radio" name="body_type" value="html" {% if selected_type == 'html' %}checked{% endif %} />
+                <span>HTML</span>
+              </label>
+            </div>
+          </div>
+          <textarea
+            id="body"
+            name="body"
+            rows="9"
+            placeholder="Write your message here..."
+            required
+          >{{ form_data.get('body', '') }}</textarea>
+        </div>
+
+        <div id="html-preview-wrapper" class="html-preview-wrapper" hidden>
+          <div class="label-row">
+            <span class="preview-title">Live HTML Preview</span>
+            <span class="help-text">Rendered safely in a sandbox</span>
+          </div>
+          <iframe id="html-preview-frame" class="html-preview-frame" sandbox=""></iframe>
+        </div>
+      </section>
+
+      <section class="form-section">
+        <h2>Attachments <span class="optional">(optional)</span></h2>
+        <div class="field">
+          <input type="file" id="attachments" name="attachments" multiple />
+          <p class="help-text">Max combined upload size: 16 MB.</p>
+          <ul id="attachment-list" class="attachment-list"></ul>
+        </div>
+      </section>
+
+      <div class="form-actions">
+        <button type="submit" id="send-btn" class="btn btn-primary">Send Emails</button>
+      </div>
+    </form>
+  </main>
+
+  <script>
+    const bodyInput = document.getElementById("body");
+    const formatRadios = document.querySelectorAll('input[name="body_type"]');
+    const htmlPreviewWrapper = document.getElementById("html-preview-wrapper");
+    const htmlPreviewFrame = document.getElementById("html-preview-frame");
+    const contactsInput = document.getElementById("contacts_file");
+    const previewBtn = document.getElementById("preview-btn");
+    const previewBox = document.getElementById("preview-box");
+    const attachmentsInput = document.getElementById("attachments");
+    const attachmentList = document.getElementById("attachment-list");
+    const emailForm = document.getElementById("email-form");
+    const sendBtn = document.getElementById("send-btn");
+
+    function updateBodyMode() {
+      const selected = document.querySelector('input[name="body_type"]:checked').value;
+      const isHtml = selected === "html";
+      htmlPreviewWrapper.hidden = !isHtml;
+      bodyInput.placeholder = isHtml
+        ? "<h2>Hello!</h2>\n<p>This is an <b>HTML</b> email.</p>"
+        : "Write your message here...";
+      if (isHtml) {
+        htmlPreviewFrame.srcdoc = bodyInput.value;
+      }
+    }
+
+    formatRadios.forEach((radio) => radio.addEventListener("change", updateBodyMode));
+    bodyInput.addEventListener("input", () => {
+      if (!htmlPreviewWrapper.hidden) {
+        htmlPreviewFrame.srcdoc = bodyInput.value;
+      }
+    });
+    updateBodyMode();
+
+    attachmentsInput.addEventListener("change", () => {
+      attachmentList.innerHTML = "";
+      Array.from(attachmentsInput.files).forEach((file) => {
+        const li = document.createElement("li");
+        const sizeKb = (file.size / 1024).toFixed(1);
+        li.textContent = `${file.name} (${sizeKb} KB)`;
+        attachmentList.appendChild(li);
+      });
+    });
+
+    previewBtn.addEventListener("click", async () => {
+      const file = contactsInput.files[0];
+      previewBox.hidden = false;
+
+      if (!file) {
+        previewBox.className = "preview-box preview-error";
+        previewBox.textContent = "Choose a contact file first.";
+        return;
+      }
+
+      previewBox.className = "preview-box";
+      previewBox.textContent = "Reading file...";
+
+      const formData = new FormData();
+      formData.append("contacts_file", file);
+
+      try {
+        const res = await fetch("{{ url_for('preview_contacts') }}", {
+          method: "POST",
+          body: formData,
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          previewBox.className = "preview-box preview-error";
+          previewBox.textContent = data.error || "Could not preview file.";
+          return;
+        }
+
+        previewBox.className = "preview-box";
+        previewBox.innerHTML = "";
+
+        const heading = document.createElement("p");
+        heading.className = "preview-summary";
+        heading.textContent = `Found ${data.emails.length} valid email(s)` +
+          (data.invalid.length ? `, skipped ${data.invalid.length} invalid entry/entries.` : ".");
+        previewBox.appendChild(heading);
+
+        if (data.emails.length) {
+          const ul = document.createElement("ul");
+          ul.className = "pill-list";
+          data.emails.forEach((addr) => {
+            const li = document.createElement("li");
+            li.className = "pill";
+            li.textContent = addr;
+            ul.appendChild(li);
+          });
+          previewBox.appendChild(ul);
+        }
+      } catch (err) {
+        previewBox.className = "preview-box preview-error";
+        previewBox.textContent = "Request failed. Make sure the server is running.";
+      }
+    });
+
+    emailForm.addEventListener("submit", () => {
+      sendBtn.disabled = true;
+      sendBtn.textContent = "Sending...";
+    });
+  </script>
+</body>
+</html>
